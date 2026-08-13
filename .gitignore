@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Lean / Lake build artefacts. These are gigabytes. They must never enter git,
+# and the default workspace lives outside this directory precisely so that a
+# cloud-synced folder never tries to replicate them.
+.lake/
+lake-packages/
+build/
+*.olean
+*.ilean
+*.trace
+
+# Scratch files written by the verifier
+scratch/
+*.calculemus-scratch.lean
+
+# Local runs
+runs/
+*.local.json
+.env

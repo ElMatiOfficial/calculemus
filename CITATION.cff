@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+title: >-
+  calculemus: an AI proof pipeline whose only judge is the Lean compiler
+message: If you use this software, please cite it as below.
+type: software
+authors:
+  - given-names: Juan Sebastian
+    family-names: Mateus Perdomo
+repository-code: https://github.com/ElMatiOfficial/calculemus
+abstract: >-
+  A pipeline that pairs a language model with Lean 4 and Mathlib, and treats
+  "the build passed" and "the theorem is proved" as separate questions. A Lean
+  file whose proof is `sorry` compiles and exits zero, so certification here
+  additionally requires that no cheat rule fired, that the kernel's own
+  `#print axioms` report lists nothing beyond propext, Classical.choice and
+  Quot.sound, and that the theorem statement was fixed by a human before the
+  model ran and is byte-identical in the compiled file.
+keywords:
+  - lean4
+  - mathlib
+  - formal-verification
+  - autoformalization
+  - theorem-proving
+  - large-language-models
+license: MIT
+version: 0.1.0
+date-released: '2026-08-13'

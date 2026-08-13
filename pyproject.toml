@@ -1,0 +1,113 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "calculemus"
+version = "0.1.0"
+description = "An AI proof pipeline whose only judge is the Lean compiler: draft, verify, audit, certify."
+readme = "README.md"
+requires-python = ">=3.10"
+
+license = "MIT"
+license-files = ["LICENSE"]
+
+authors = [
+    { name = "Juan Sebastian Mateus Perdomo" },
+]
+keywords = [
+    "lean4",
+    "mathlib",
+    "formal-verification",
+    "proof-assistant",
+    "autoformalization",
+    "ai",
+    "llm",
+    "theorem-proving",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+
+# The core pipeline is standard library only. That is deliberate: the trust
+# boundary of this project should be as small as we can make it, and nothing in
+# the verify/audit path should depend on a package we do not control.
+dependencies = []
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=0.40"]
+dev = [
+    "pytest>=7.0",
+    "pytest-cov>=4.0",
+    "ruff>=0.6",
+]
+
+[project.scripts]
+calculemus = "calculemus.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ElMatiOfficial/calculemus"
+Repository = "https://github.com/ElMatiOfficial/calculemus"
+Issues = "https://github.com/ElMatiOfficial/calculemus/issues"
+Changelog = "https://github.com/ElMatiOfficial/calculemus/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+calculemus = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "--strict-markers"
+markers = [
+    "lean: test requires a real Lean toolchain and a built Mathlib workspace",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes — real bugs: unused imports, undefined names
+    "W",    # pycodestyle warnings
+    "I",    # isort — import ordering
+    "UP",   # pyupgrade — modern syntax for the Python floor
+    "B",    # bugbear — mutable defaults, shadowed loop vars
+]
+ignore = [
+    "E501",  # line length is enforced by the formatter, not the linter
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["F401"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["calculemus"]
+
+[tool.coverage.run]
+source = ["src/calculemus"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]

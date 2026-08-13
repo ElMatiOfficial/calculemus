@@ -1,0 +1,44 @@
+[
+  {
+    "id": "add_zero",
+    "statement": "theorem calc_add_zero (n : ℕ) : n + 0 = n",
+    "informal": "Adding zero to a natural number leaves it unchanged.",
+    "tags": ["arithmetic", "trivial"],
+    "source": "warm-up"
+  },
+  {
+    "id": "add_comm_int",
+    "statement": "theorem calc_add_comm_int (a b : ℤ) : a + b = b + a",
+    "informal": "Addition of integers is commutative.",
+    "tags": ["arithmetic", "trivial"],
+    "source": "warm-up"
+  },
+  {
+    "id": "sq_nonneg",
+    "statement": "theorem calc_sq_nonneg (x : ℝ) : 0 ≤ x ^ 2",
+    "informal": "The square of a real number is non-negative.",
+    "tags": ["analysis", "easy"],
+    "source": "warm-up"
+  },
+  {
+    "id": "abs_triangle",
+    "statement": "theorem calc_abs_add (a b : ℝ) : |a + b| ≤ |a| + |b|",
+    "informal": "The triangle inequality for absolute values on the reals.",
+    "tags": ["analysis", "easy"],
+    "source": "warm-up"
+  },
+  {
+    "id": "infinitely_many_primes",
+    "statement": "theorem calc_infinitely_many_primes (n : ℕ) : ∃ p, n ≤ p ∧ Nat.Prime p",
+    "informal": "For every natural number n there is a prime at least as large as n — Euclid's theorem.",
+    "tags": ["number-theory", "named"],
+    "source": "Euclid, Elements IX.20"
+  },
+  {
+    "id": "sqrt_two_irrational",
+    "statement": "theorem calc_sqrt_two_irrational : Irrational (Real.sqrt 2)",
+    "informal": "The square root of two is irrational.",
+    "tags": ["number-theory", "named"],
+    "source": "classical"
+  }
+]

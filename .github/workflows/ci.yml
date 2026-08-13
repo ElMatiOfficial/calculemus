@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check src tests
+
+      # The verify/audit/prover logic is exercised with an injected subprocess
+      # call, so the whole pipeline is tested here without a 5 GB Mathlib
+      # build. Tests that genuinely need Lean are marked `lean` and skipped.
+      - name: Test
+        run: pytest -q -m "not lean"
+
+  cli:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      # `doctor` exits 2 on a machine with no Lean toolchain. That is the
+      # correct answer here, so assert it rather than letting CI fail.
+      - name: doctor reports an unready verifier
+        run: |
+          set +e
+          calculemus doctor
+          code=$?
+          set -e
+          test "$code" -eq 2
+      - run: calculemus bootstrap
+      - run: calculemus ledger stats
