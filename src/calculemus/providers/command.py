@@ -41,9 +41,18 @@ class CommandProvider:
         prompt = system.strip() + "\n\n"
         prompt += "\n\n".join(f"[{m.role}]\n{m.content}" for m in messages)
 
+        command: str | list[str]
+        if os.name == "nt":
+            # Windows' CreateProcess accepts a command-line string and lets
+            # the child runtime apply the platform's quoting rules. shlex's
+            # non-POSIX mode keeps quote characters in argv instead.
+            command = self.command
+        else:
+            command = shlex.split(self.command)
+
         try:
             completed = subprocess.run(
-                shlex.split(self.command),
+                command,
                 input=prompt,
                 capture_output=True,
                 text=True,

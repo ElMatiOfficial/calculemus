@@ -14,10 +14,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   first run happens, what it revealed goes here — including whatever turns out
   to be wrong.
 - **The Anthropic provider has not been exercised against the live API.**
-- **`lean-toolchain` is not pinned by this repo.** The bootstrap scripts let
-  Lake's `math` template choose, and `calculemus doctor` reports whatever
-  resulted. Pinning is a decision to make after the first successful run, not
-  a version number to guess at now.
+
+### Changed
+
+- Bootstrap now pins Mathlib and its matching Lean toolchain to `v4.32.1` by
+  default. Set `CALCULEMUS_MATHLIB_RELEASE` to make an explicit alternative
+  choice.
+- Verification correlates the axiom report with the exact appended
+  `#print axioms` command, including declarations inside namespaces.
+- The compiler now runs through `lake lean`, preserving project options, then
+  explicitly enforces kernel checking and trust level zero. Those effective
+  verifier arguments are recorded in every new certificate.
+- Multi-declaration files require an explicit `--declaration`; candidate,
+  attempt, and elapsed-time totals are recorded consistently in the ledger.
+- Certificate schema v2 records the exact allowed-axiom and native-execution
+  policy; ledger integrity checks now validate certified dependencies against it.
+- Expected malformed inputs now produce concise CLI errors instead of Python
+  tracebacks.
 
 ## [0.1.0] - 2026-08-13
 

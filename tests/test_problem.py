@@ -5,7 +5,7 @@ import json
 import pytest
 
 from calculemus.errors import ProblemError
-from calculemus.problem import Problem, load_problems
+from calculemus.problem import Problem, declaration_names, load_problem_dir, load_problems
 
 
 def test_extracts_the_declaration_name():
@@ -39,7 +39,7 @@ def test_assemble_contains_the_statement_verbatim(problem):
 
 
 def test_assemble_appends_the_axiom_check(problem):
-    assert "#print axioms add_zero_eq" in problem.assemble("by simp")
+    assert "#print axioms _root_.add_zero_eq" in problem.assemble("by simp")
 
 
 def test_assemble_indents_the_proof_body(problem):
@@ -61,9 +61,7 @@ def test_an_empty_proof_produces_something_the_audit_will_reject(problem):
 def test_fingerprint_covers_the_preamble_not_just_the_statement():
     statement = "theorem a : MyProp"
     honest = Problem(id="x", statement=statement, preamble="import Mathlib")
-    rigged = Problem(
-        id="x", statement=statement, preamble="import Mathlib\ndef MyProp := True"
-    )
+    rigged = Problem(id="x", statement=statement, preamble="import Mathlib\ndef MyProp := True")
     assert honest.statement_sha256 == rigged.statement_sha256
     assert honest.fingerprint != rigged.fingerprint
 
@@ -107,3 +105,108 @@ def test_load_problems_rejects_unknown_fields(tmp_path):
     )
     with pytest.raises(ProblemError, match="unknown problem fields"):
         load_problems(path)
+
+
+def test_load_problems_reports_malformed_json_with_location(tmp_path):
+    path = tmp_path / "broken.json"
+    path.write_text('[{"id": "a",}]', encoding="utf-8")
+
+    with pytest.raises(ProblemError, match=r"broken\.json:1:\d+: invalid JSON"):
+        load_problems(path)
+
+
+def test_load_problems_rejects_non_object_items(tmp_path):
+    path = tmp_path / "broken.json"
+    path.write_text('["not a problem"]', encoding="utf-8")
+
+    with pytest.raises(ProblemError, match="must be a JSON object"):
+        load_problems(path)
+
+
+def test_pretty_json_with_nested_metadata_is_not_mistaken_for_json_lines(tmp_path):
+    path = tmp_path / "pretty.json"
+    path.write_text(
+        json.dumps(
+            {
+                "id": "a",
+                "statement": "theorem a : True",
+                "metadata": {"difficulty": "easy"},
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    (problem,) = load_problems(path)
+    assert problem.metadata == {"difficulty": "easy"}
+
+
+def test_problem_directory_rejects_duplicate_ids_across_files(tmp_path):
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    first.write_text(
+        json.dumps({"id": "same", "statement": "theorem a : True"}),
+        encoding="utf-8",
+    )
+    second.write_text(
+        json.dumps({"id": "same", "statement": "theorem b : True"}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ProblemError, match="duplicate problem id 'same'"):
+        load_problem_dir(tmp_path)
+
+
+def test_qualified_name_includes_open_namespace():
+    problem = Problem(
+        id="namespaced",
+        statement="theorem bar : True",
+        preamble="import Mathlib\nnamespace Foo",
+    )
+
+    assert problem.qualified_name == "Foo.bar"
+    assert "#print axioms _root_.Foo.bar" in problem.assemble("by trivial")
+
+
+def test_declaration_scanner_handles_unnamed_sections_without_eating_the_next_line():
+    source = (
+        "section\ntheorem inside : True := by trivial\nend\ntheorem outside : True := by trivial\n"
+    )
+    assert declaration_names(source) == ["inside", "outside"]
+
+
+def test_unnamed_end_does_not_consume_the_following_declaration():
+    source = (
+        "namespace Foo\n"
+        "theorem inside : True := by trivial\n"
+        "end\n"
+        "theorem outside : True := by trivial\n"
+    )
+    assert declaration_names(source) == ["Foo.inside", "outside"]
+
+
+def test_mutual_end_does_not_close_the_surrounding_namespace():
+    source = (
+        "namespace Foo\n"
+        "mutual\n"
+        "theorem first : True := by trivial\n"
+        "theorem second : True := by trivial\n"
+        "end\n"
+        "theorem after : True := by trivial\n"
+        "end Foo\n"
+    )
+    assert declaration_names(source) == ["Foo.first", "Foo.second", "Foo.after"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"id": "missing"},
+        {"id": "x", "statement": 42},
+        {"id": "x", "statement": "theorem x : True", "tags": "easy"},
+        {"id": "x", "statement": "theorem x : True", "metadata": []},
+    ],
+)
+def test_invalid_problem_shapes_are_reported_as_problem_errors(payload):
+    with pytest.raises(ProblemError):
+        Problem.from_dict(payload)

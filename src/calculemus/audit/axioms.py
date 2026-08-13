@@ -16,11 +16,17 @@ from dataclasses import dataclass
 from ..config import STANDARD_AXIOMS
 
 # Quotes are matched permissively: Lean has printed these with both ASCII and
-# typographic quotes across versions.
-_Q = "['‘’]"
-
-_DEPENDS_RE = re.compile(rf"{_Q}(?P<name>[^'‘’]+){_Q} depends on axioms: \[(?P<axioms>[^\]]*)\]")
-_NO_AXIOMS_RE = re.compile(rf"{_Q}(?P<name>[^'‘’]+){_Q} does not depend on any axioms")
+# typographic quotes across versions. A single expression preserves the order
+# of mixed "depends" and "does not depend" reports in compiler output.
+_Q = "['\u2018\u2019]"
+_REPORT_RE = re.compile(
+    # Lean identifiers may themselves end in an apostrophe (for example
+    # `map_id'`). Match greedily up to the quote immediately before the fixed
+    # report wording instead of treating every apostrophe as a terminator.
+    rf"{_Q}(?P<name>[^\r\n]+){_Q} "
+    rf"(?:depends on axioms: \[(?P<axioms>[^\]]*)\]|"
+    rf"(?P<none>does not depend on any axioms))"
+)
 
 #: Axioms that mean "this proof was never finished".
 INCOMPLETE_AXIOMS = frozenset({"sorryAx"})
@@ -65,21 +71,19 @@ def parse_axiom_report(text: str, declaration: str = "") -> AxiomReport:
     """
     matches: list[AxiomReport] = []
 
-    for match in _NO_AXIOMS_RE.finditer(text):
-        matches.append(AxiomReport(found=True, declaration=match.group("name"), axioms=()))
-
-    for match in _DEPENDS_RE.finditer(text):
-        raw = match.group("axioms").strip()
-        axioms = tuple(a.strip() for a in raw.split(",") if a.strip()) if raw else ()
-        matches.append(
-            AxiomReport(found=True, declaration=match.group("name"), axioms=axioms)
-        )
+    for match in _REPORT_RE.finditer(text):
+        raw = (match.group("axioms") or "").strip()
+        axioms = tuple(a.strip() for a in raw.split(",") if a.strip())
+        matches.append(AxiomReport(found=True, declaration=match.group("name"), axioms=axioms))
 
     if not matches:
         return AxiomReport(found=False)
 
     if declaration:
-        for report in matches:
+        # The verifier appends its own check after the submitted source. Use
+        # the last matching report so an earlier user-supplied check cannot be
+        # mistaken for the verifier's result.
+        for report in reversed(matches):
             if report.declaration == declaration:
                 return report
         return AxiomReport(found=False)

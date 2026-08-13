@@ -45,13 +45,14 @@ in different modules, with different types. A proof is **certified** only if:
    an unterminated block comment that would swallow the axiom check…), and
 3. the kernel's own `#print axioms` report exists and lists nothing outside
    `propext`, `Classical.choice`, `Quot.sound`, and
-4. the statement in the file is byte-identical to the one a human fixed in
-   advance.
+4. for generated proofs, the compiled source is exactly the file assembled from
+   the human-fixed statement and the model's proof body.
 
-Point 4 is structural rather than defensive. The model is never shown the file
-and never asked for a theorem — it returns **only the text that follows `:=`**,
-and `Problem.assemble` builds the file around it. "It proved a different,
-easier theorem" is not detected; it is impossible.
+Point 4 is structural rather than defensive. The model sees the fixed theorem
+but is never asked to return or rewrite it — it returns **only the text that
+follows `:=`**, and `Problem.assemble` builds the file around it. "It proved a
+different, easier theorem" is blocked by construction and checked again during
+certification.
 
 ---
 
@@ -62,19 +63,15 @@ not, because a project about verification should not overstate itself.
 
 | Component | State |
 |---|---|
-| Diagnostics parser (`lean/diagnostics.py`) | Working, 8 tests. Handles Windows drive-letter paths and multi-line goal states. |
-| Compile driver (`lean/runner.py`) | Working, 12 tests, with the subprocess call injected. |
-| Audit rules (`audit/rules.py`) | Working, 20 tests, including comment/string masking so `-- sorry` is not a violation. |
-| Axiom report parsing (`audit/axioms.py`) | Working, 7 tests. |
-| Certification rule (`audit/certificate.py`) | Working, 13 tests, including the `sorry`-compiles-clean regression test. |
-| Prover loop (`prover/loop.py`) | Working, 9 tests, driven end to end with a replay provider. |
-| Ledger (`ledger/store.py`) | Working, 9 tests, including hand-edit detection. |
+| Diagnostics and compile driver | Working with an injected compiler, including Windows paths, project options, and unstructured failures. |
+| Audit and certification | Working, including exact axiom-output correlation, namespace support, statement locking, and the `sorry`-compiles-clean regression. |
+| Prover loop and ledger | Working end to end with replayed model responses, accurate run totals, and consistency/invariant checks. |
 | CLI | Working: `doctor`, `bootstrap`, `verify`, `prove`, `ledger`. |
-| **Against a real Lean toolchain** | **Not yet run.** Lean is not installed on the development machine. Every test above uses an injected subprocess, so the parsing and audit logic is exercised on realistic compiler output — but no `.lean` file has been through a real `lake env lean` from this code yet. |
+| **Against a real Lean toolchain** | **Not yet run.** Lean is not installed on the development machine. An opt-in integration test and a manual GitHub Actions workflow now exercise both a valid proof and a rejected `sorry` once a Mathlib workspace is available. |
 | Anthropic provider | Written, not exercised against the live API (no key configured). |
 
-**99 tests pass, `ruff` is clean, and none of that tells you the end-to-end
-path works.** It tells you the logic that will judge the compiler's output is
+**The offline suite passes with 80% coverage, `ruff` is clean, and none of that
+tells you the end-to-end path works.** It tells you the logic that will judge the compiler's output is
 correct. The first real run is the next milestone; see
 [CHANGELOG.md](CHANGELOG.md) for what changes when it happens.
 
@@ -84,6 +81,12 @@ correct. The first real run is the next milestone; see
 
 ```bash
 pip install -e ".[dev]"
+```
+
+To use the Anthropic backend as well, install its optional SDK:
+
+```bash
+pip install -e ".[dev,anthropic]"
 ```
 
 The core package is **standard library only** — deliberately. Nothing in the
@@ -110,6 +113,10 @@ The Lean workspace is created **outside this repository** (defaulting to
 because a built Mathlib is gigabytes of `.olean` files and this repo may well
 live in a cloud-synced folder. Override with `CALCULEMUS_WORKSPACE`.
 
+The certificate ledger also defaults outside the repository, under the same
+platform data directory. Set `CALCULEMUS_LEDGER` or pass `--ledger` to choose a
+different file.
+
 Check where you stand at any time:
 
 ```bash
@@ -130,13 +137,14 @@ calculemus verify path/to/proof.lean
 ```
 
 ```
-PASS   <file>  [axioms: propext, Classical.choice, Quot.sound]
-  checked by: leanprover/lean4:v4.24.0 mathlib@0123456789ab
+PASS   path/to/proof.lean :: declaration  [axioms: propext, Classical.choice, Quot.sound]
+  checked by: leanprover/lean4:v4.32.1 mathlib@0123456789ab
 ```
 
-`calculemus` appends `#print axioms` for the last declaration if the file
-doesn't have one — otherwise there is nothing to audit. Exit code is 0 for
-certified, 1 for anything else.
+`calculemus` appends its own `#print axioms` for the declaration being checked.
+If a file contains more than one theorem or lemma, select one explicitly with
+`--declaration Namespace.name`; the CLI will not silently certify only part of a
+file. Exit code is 0 for certified, 1 for anything else.
 
 ### Prove a problem
 
@@ -154,9 +162,13 @@ the ledger.
 The whole pipeline runs with no network and no API key, which is how the tests
 work and the honest way to demo it:
 
-```bash
-calculemus prove bench/problems/starter.json --replay responses.txt
+```console
+calculemus prove bench/problems/starter.json --id add_zero --replay bench/replays/add_zero.txt
 ```
+
+The checked-in response proves one starter problem deterministically. It still
+needs the Lean workspace from the install step: only the model call is replayed;
+the proof is compiled and audited normally.
 
 ### Inspect the encyclopedia
 
@@ -178,6 +190,10 @@ calculemus ledger verify     # recompute every hash
 
 The pipeline is indifferent to which one produced a proof, because the kernel
 is.
+
+`prove` requires an explicit backend: pass `--provider anthropic`, configure
+`CALCULEMUS_PROVIDER`, or use `--replay PATH`. This avoids spending money or
+selecting an empty demo backend by accident.
 
 ---
 

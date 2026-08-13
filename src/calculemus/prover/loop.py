@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from ..audit.certificate import Auditor, Certificate, Verdict
@@ -26,6 +26,7 @@ class Attempt:
     proof: str
     certificate: Certificate
     raw_response: str = ""
+    candidate: int = 1
 
     @property
     def certified(self) -> bool:
@@ -39,6 +40,7 @@ class ProofRun:
     attempts: tuple[Attempt, ...] = ()
     duration_s: float = 0.0
     candidates_used: int = 1
+    total_attempts: int = 0
     metadata: dict[str, object] = field(default_factory=dict)
 
     @property
@@ -47,8 +49,9 @@ class ProofRun:
 
     def report(self) -> str:
         head = self.certificate.report()
+        attempts = self.total_attempts or len(self.attempts)
         tail = (
-            f"  {len(self.attempts)} attempt(s) across {self.candidates_used} "
+            f"  {attempts} attempt(s) across {self.candidates_used} "
             f"candidate(s) in {self.duration_s:.1f}s"
         )
         return f"{head}\n{tail}"
@@ -96,32 +99,43 @@ class Prover:
     ) -> ProofRun:
         started = time.monotonic()
         best: ProofRun | None = None
+        total_attempts = 0
+        candidates_used = 0
 
         for candidate in range(1, max(1, self.config.candidates) + 1):
-            run = self._one_chain(problem, on_attempt=on_attempt)
-            run = ProofRun(
-                problem_id=run.problem_id,
-                certificate=run.certificate,
-                attempts=run.attempts,
-                duration_s=time.monotonic() - started,
-                candidates_used=candidate,
-                metadata=run.metadata,
+            candidates_used = candidate
+            run = self._one_chain(
+                problem,
+                candidate=candidate,
+                on_attempt=on_attempt,
             )
+            total_attempts += len(run.attempts)
             if run.certified:
-                return run
+                return _with_totals(
+                    run,
+                    duration_s=time.monotonic() - started,
+                    candidates_used=candidates_used,
+                    total_attempts=total_attempts,
+                )
             if best is None or _better(run, best):
                 best = run
 
         assert best is not None
-        return best
+        return _with_totals(
+            best,
+            duration_s=time.monotonic() - started,
+            candidates_used=candidates_used,
+            total_attempts=total_attempts,
+        )
 
     def _one_chain(
         self,
         problem: Problem,
         *,
+        candidate: int,
         on_attempt: Callable[[Attempt], None] | None,
     ) -> ProofRun:
-        messages: list[Message] = [Message("user", initial_prompt(problem))]
+        messages: list[Message] = [Message("user", initial_prompt(problem, candidate=candidate))]
         attempts: list[Attempt] = []
         certificate: Certificate | None = None
 
@@ -149,7 +163,11 @@ class Prover:
             )
 
             attempt = Attempt(
-                index=index, proof=proof, certificate=certificate, raw_response=raw
+                index=index,
+                proof=proof,
+                certificate=certificate,
+                raw_response=raw,
+                candidate=candidate,
             )
             attempts.append(attempt)
             if on_attempt is not None:
@@ -166,11 +184,43 @@ class Prover:
             problem_id=problem.id,
             certificate=certificate,
             attempts=tuple(attempts),
+            total_attempts=len(attempts),
         )
+
+
+def _with_totals(
+    run: ProofRun,
+    *,
+    duration_s: float,
+    candidates_used: int,
+    total_attempts: int,
+) -> ProofRun:
+    return ProofRun(
+        problem_id=run.problem_id,
+        certificate=replace(
+            run.certificate,
+            attempts=total_attempts,
+            candidates=candidates_used,
+            duration_s=duration_s,
+        ),
+        attempts=run.attempts,
+        duration_s=duration_s,
+        candidates_used=candidates_used,
+        total_attempts=total_attempts,
+        metadata=run.metadata,
+    )
 
 
 def _better(candidate: ProofRun, incumbent: ProofRun) -> bool:
     """Prefer a stronger verdict; break ties on fewer attempts."""
-    left = (_VERDICT_RANK[candidate.certificate.verdict], len(candidate.attempts))
-    right = (_VERDICT_RANK[incumbent.certificate.verdict], len(incumbent.attempts))
+    left = (
+        _VERDICT_RANK[candidate.certificate.verdict],
+        not bool(candidate.certificate.source),
+        len(candidate.attempts),
+    )
+    right = (
+        _VERDICT_RANK[incumbent.certificate.verdict],
+        not bool(incumbent.certificate.source),
+        len(incumbent.attempts),
+    )
     return left < right

@@ -31,12 +31,70 @@ _DECL_RE = re.compile(
     r"(?P<name>[^\s:(){}\[\]⦃⦄⟨⟩]+)",
     re.MULTILINE,
 )
+_SCOPE_EVENT_RE = re.compile(
+    r"^[ \t]*(?:"
+    r"(?P<namespace>namespace)\b[ \t]+(?P<namespace_name>[^ \t\r\n]+)|"
+    r"(?P<section>section)\b(?:[ \t]+(?P<section_name>[^ \t\r\n]+))?|"
+    r"(?P<mutual>mutual)\b|"
+    r"(?P<end>end)\b(?:[ \t]+(?P<end_name>[^ \t\r\n]+))?|"
+    r"(?:@\[[^\]]*\]\s*)*"
+    r"(?:(?:private|protected|nonrec|noncomputable)\s+)*"
+    r"(?P<kind>theorem|lemma)\s+"
+    r"(?P<declaration>[^\s:(){}\[\]⦃⦄⟨⟩]+)"
+    r")",
+    re.MULTILINE,
+)
 
 DEFAULT_PREAMBLE = "import Mathlib\n"
 
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def declaration_names(source: str) -> list[str]:
+    """Return theorem/lemma names, qualified by their namespace scopes."""
+    # Imported lazily to keep the problem model independent of the audit
+    # package while it is being initialized.
+    from .audit.rules import strip_comments
+
+    masked, _anomalies = strip_comments(source)
+    scopes: list[tuple[str, str]] = []
+    names: list[str] = []
+
+    for match in _SCOPE_EVENT_RE.finditer(masked):
+        if match.group("namespace"):
+            scopes.append(("namespace", match.group("namespace_name")))
+        elif match.group("section"):
+            scopes.append(("section", match.group("section_name") or ""))
+        elif match.group("mutual"):
+            # `mutual ... end` is not a namespace, but it consumes an `end`.
+            # Tracking it prevents that `end` from accidentally closing the
+            # surrounding namespace in our lightweight declaration scanner.
+            scopes.append(("mutual", ""))
+        elif match.group("end"):
+            end_name = match.group("end_name") or ""
+            if end_name:
+                # Named `end Foo` should only close the matching named scope.
+                # Valid Lean normally makes it the innermost one, while the
+                # search keeps this scanner conservative on malformed input.
+                for index in range(len(scopes) - 1, -1, -1):
+                    if scopes[index][1] == end_name:
+                        del scopes[index:]
+                        break
+            elif scopes:
+                scopes.pop()
+        else:
+            name = match.group("declaration")
+            if name.startswith("_root_."):
+                names.append(name.removeprefix("_root_."))
+                continue
+            prefix = ".".join(
+                scope_name for scope_kind, scope_name in scopes if scope_kind == "namespace"
+            )
+            names.append(f"{prefix}.{name}" if prefix else name)
+
+    return names
 
 
 @dataclass(frozen=True)
@@ -66,6 +124,21 @@ class Problem:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id.strip():
+            raise ProblemError("problem id must be a non-empty string")
+        if not isinstance(self.statement, str):
+            raise ProblemError(f"problem {self.id!r}: statement must be a string")
+        for field_name in ("informal", "preamble", "source"):
+            if not isinstance(getattr(self, field_name), str):
+                raise ProblemError(f"problem {self.id!r}: {field_name} must be a string")
+        if not isinstance(self.tags, (list, tuple)) or not all(
+            isinstance(tag, str) and tag for tag in self.tags
+        ):
+            raise ProblemError(f"problem {self.id!r}: tags must be a list of non-empty strings")
+        if not isinstance(self.metadata, dict):
+            raise ProblemError(f"problem {self.id!r}: metadata must be a JSON object")
+
+        object.__setattr__(self, "id", self.id.strip())
         statement = self.statement.strip()
         if not statement:
             raise ProblemError(f"problem {self.id!r}: empty statement")
@@ -108,6 +181,13 @@ class Problem:
         return _sha256(self.statement)
 
     @property
+    def qualified_name(self) -> str:
+        """Declaration name as Lean reports it, including namespace scopes."""
+        names = declaration_names(self.preamble + "\n" + self.statement)
+        assert names, "validated in __post_init__"
+        return names[-1]
+
+    @property
     def fingerprint(self) -> str:
         """Hash of everything that determines *what is being claimed*.
 
@@ -134,7 +214,7 @@ class Problem:
 
         parts = [self.preamble.rstrip("\n"), "", self.statement + " :=", indented]
         if axiom_check:
-            parts += ["", f"#print axioms {self.name}"]
+            parts += ["", f"#print axioms _root_.{self.qualified_name}"]
         return "\n".join(parts) + "\n"
 
     def to_dict(self) -> dict[str, Any]:
@@ -144,29 +224,79 @@ class Problem:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Problem:
-        known = {f for f in ("id", "statement", "informal", "preamble", "tags", "source", "metadata")}
+        if not isinstance(data, dict):
+            raise ProblemError(f"each problem must be a JSON object, got {type(data).__name__}")
+        known = {
+            f for f in ("id", "statement", "informal", "preamble", "tags", "source", "metadata")
+        }
         unknown = set(data) - known
         if unknown:
             raise ProblemError(f"unknown problem fields: {sorted(unknown)}")
+        missing = {"id", "statement"} - set(data)
+        if missing:
+            raise ProblemError(f"missing required problem fields: {sorted(missing)}")
         payload = dict(data)
-        payload["tags"] = tuple(payload.get("tags", ()) or ())
-        return cls(**payload)  # type: ignore[arg-type]
+        raw_tags = payload.get("tags", ())
+        if raw_tags is None:
+            raw_tags = ()
+        if not isinstance(raw_tags, (list, tuple)):
+            raise ProblemError("problem tags must be a JSON list of strings")
+        payload["tags"] = tuple(raw_tags)
+        try:
+            return cls(**payload)  # type: ignore[arg-type]
+        except TypeError as exc:
+            raise ProblemError(f"invalid problem fields: {exc}") from exc
 
 
 def load_problems(path: str | Path) -> list[Problem]:
     """Load problems from a JSON list, a single JSON object, or JSON Lines."""
     path = Path(path)
-    text = path.read_text(encoding="utf-8")
-    stripped = text.lstrip()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise ProblemError(f"could not read problem file {path}: {exc}") from exc
+    stripped = text.strip()
+    if not stripped:
+        return []
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        document_error = exc
+        lines = [
+            (lineno, line) for lineno, line in enumerate(text.splitlines(), start=1) if line.strip()
+        ]
+        looks_like_jsonl = len(lines) > 1 and all(
+            line.lstrip().startswith("{") for _lineno, line in lines
+        )
+        if not looks_like_jsonl:
+            raise ProblemError(f"{path}:{exc.lineno}:{exc.colno}: invalid JSON: {exc.msg}") from exc
 
-    if stripped.startswith("["):
-        raw = json.loads(text)
-    elif stripped.startswith("{") and "\n{" not in stripped.rstrip():
-        raw = [json.loads(text)]
+        decoded = []
+        for lineno, line in lines:
+            try:
+                decoded.append(json.loads(line))
+            except json.JSONDecodeError as line_error:
+                raise ProblemError(
+                    f"{path}:{lineno}:{line_error.colno}: invalid JSON: {line_error.msg}"
+                ) from line_error
+
+        if not decoded:  # pragma: no cover - guarded by looks_like_jsonl
+            raise ProblemError(
+                f"{path}:{document_error.lineno}:{document_error.colno}: "
+                f"invalid JSON: {document_error.msg}"
+            ) from document_error
+
+    if isinstance(decoded, dict):
+        raw = [decoded]
+    elif isinstance(decoded, list):
+        raw = decoded
     else:
-        raw = [json.loads(line) for line in text.splitlines() if line.strip()]
+        raise ProblemError(f"{path}: expected a JSON object, list, or JSON Lines")
 
-    problems = [Problem.from_dict(item) for item in raw]
+    try:
+        problems = [Problem.from_dict(item) for item in raw]
+    except ProblemError as exc:
+        raise ProblemError(f"{path}: {exc}") from exc
     seen: set[str] = set()
     for problem in problems:
         if problem.id in seen:
@@ -179,6 +309,13 @@ def load_problem_dir(path: str | Path) -> list[Problem]:
     """Load every `*.json`/`*.jsonl` problem file under a directory."""
     path = Path(path)
     problems: list[Problem] = []
+    seen: dict[str, Path] = {}
     for file in sorted(path.rglob("*.json")) + sorted(path.rglob("*.jsonl")):
-        problems.extend(load_problems(file))
+        for problem in load_problems(file):
+            if problem.id in seen:
+                raise ProblemError(
+                    f"duplicate problem id {problem.id!r} in {seen[problem.id]} and {file}"
+                )
+            seen[problem.id] = file
+            problems.append(problem)
     return problems

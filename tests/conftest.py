@@ -57,15 +57,11 @@ def config(workspace: Path, tmp_path: Path) -> Config:
     )
 
 
-def fake_process(
-    stdout: str = "", stderr: str = "", exit_code: int = 0, timed_out: bool = False
-):
+def fake_process(stdout: str = "", stderr: str = "", exit_code: int = 0, timed_out: bool = False):
     """A subprocess runner that always returns the same canned result."""
 
     def _run(cmd: Sequence[str], cwd: Path, timeout: float) -> ProcessResult:
-        return ProcessResult(
-            exit_code=exit_code, stdout=stdout, stderr=stderr, timed_out=timed_out
-        )
+        return ProcessResult(exit_code=exit_code, stdout=stdout, stderr=stderr, timed_out=timed_out)
 
     return _run
 

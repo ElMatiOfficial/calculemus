@@ -9,6 +9,7 @@ set -euo pipefail
 WORKSPACE="${CALCULEMUS_WORKSPACE:-${XDG_DATA_HOME:-$HOME/.local/share}/calculemus/workspace}"
 PARENT="$(dirname "$WORKSPACE")"
 NAME="$(basename "$WORKSPACE")"
+MATHLIB_RELEASE="${CALCULEMUS_MATHLIB_RELEASE:-v4.32.1}"
 
 echo "Workspace: $WORKSPACE"
 
@@ -31,11 +32,8 @@ else
   echo "==> Creating a Lake project with Mathlib"
   mkdir -p "$PARENT"
   cd "$PARENT"
-  # The `math` template wires up the Mathlib dependency and pins a matching
-  # toolchain. Prefer Mathlib's LTS channel; fall back if that spec is not
-  # recognised by the installed elan.
-  lake "+leanprover-community/mathlib4:lts" new "$NAME" math \
-    || { echo "==> LTS channel unavailable, using the default toolchain"; lake new "$NAME" math; }
+  # The release tag pins Mathlib and its matching Lean toolchain together.
+  lake "+leanprover-community/mathlib4:$MATHLIB_RELEASE" new "$NAME" math
 fi
 
 cd "$WORKSPACE"

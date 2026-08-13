@@ -9,12 +9,17 @@ from the workspace at the moment of verification.
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from ..config import Config
+
+MATHLIB_RELEASE = "v4.32.1"
+_GIT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,11 @@ class Toolchain:
     @property
     def is_known(self) -> bool:
         return bool(self.lean_toolchain or self.lean_version)
+
+    @property
+    def is_reproducible(self) -> bool:
+        """Whether a certificate can identify both Lean and Mathlib exactly."""
+        return bool((self.lean_toolchain or self.lean_version) and self.mathlib_rev)
 
 
 @dataclass(frozen=True)
@@ -52,9 +62,11 @@ class WorkspaceStatus:
         return (
             self.exists
             and self.is_lake_project
+            and self.has_manifest
             and self.mathlib_present
             and self.mathlib_built
             and self.lake_on_path
+            and self.toolchain.is_reproducible
         )
 
     def problems(self) -> list[str]:
@@ -78,6 +90,10 @@ class WorkspaceStatus:
                 "Mathlib is present but not built — run `lake exe cache get` "
                 "in the workspace (downloads prebuilt olean files)"
             )
+        if self.exists and not (self.toolchain.lean_toolchain or self.toolchain.lean_version):
+            issues.append("no Lean version found — the lean-toolchain file is missing or empty")
+        if self.has_manifest and not self.toolchain.mathlib_rev:
+            issues.append("the Mathlib revision is missing from lake-manifest.json")
         return issues
 
 
@@ -85,7 +101,10 @@ def _read_toolchain(workspace: Path) -> Toolchain:
     lean_toolchain = ""
     toolchain_file = workspace / "lean-toolchain"
     if toolchain_file.is_file():
-        lean_toolchain = toolchain_file.read_text(encoding="utf-8").strip()
+        try:
+            lean_toolchain = toolchain_file.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            lean_toolchain = ""
 
     mathlib_rev = ""
     mathlib_url = ""
@@ -93,12 +112,19 @@ def _read_toolchain(workspace: Path) -> Toolchain:
     if manifest.is_file():
         try:
             data = json.loads(manifest.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, OSError, UnicodeError):
             data = {}
-        for package in data.get("packages", []):
+        packages = data.get("packages", []) if isinstance(data, dict) else []
+        if not isinstance(packages, list):
+            packages = []
+        for package in packages:
+            if not isinstance(package, dict):
+                continue
             if package.get("name") == "mathlib":
-                mathlib_rev = package.get("rev", "") or package.get("inputRev", "")
-                mathlib_url = package.get("url", "")
+                rev = package.get("rev", "")
+                url = package.get("url", "")
+                mathlib_rev = rev if isinstance(rev, str) and _GIT_COMMIT_RE.fullmatch(rev) else ""
+                mathlib_url = url if isinstance(url, str) else ""
                 break
 
     return Toolchain(
@@ -148,6 +174,45 @@ def bootstrap_commands(config: Config) -> list[tuple[str, str]]:
     workspace = config.workspace
     parent = workspace.parent
     name = workspace.name
+    release = os.environ.get("CALCULEMUS_MATHLIB_RELEASE", MATHLIB_RELEASE)
+    if os.name == "nt":
+        return [
+            (
+                "Download the official elan installer",
+                'curl.exe -O --location "https://elan.lean-lang.org/elan-init.ps1"',
+            ),
+            (
+                "Install the Lean version manager (elan)",
+                'powershell -ExecutionPolicy Bypass -File ".\\elan-init.ps1"',
+            ),
+            (
+                "Make elan and Lake available in this PowerShell session",
+                '$env:Path = "$env:USERPROFILE\\.elan\\bin;$env:Path"',
+            ),
+            (
+                "Remove the downloaded installer",
+                'Remove-Item -LiteralPath ".\\elan-init.ps1"',
+            ),
+            (
+                "Create the parent directory",
+                f'New-Item -ItemType Directory -Force -Path "{parent}" | Out-Null',
+            ),
+            (
+                "Create a Lake project preconfigured for Mathlib",
+                f'Push-Location "{parent}"; try {{ lake '
+                f'"+leanprover-community/mathlib4:{release}" new "{name}" math }} '
+                "finally { Pop-Location }",
+            ),
+            (
+                "Download prebuilt Mathlib (~5 GB; building from source takes hours)",
+                f'Push-Location "{workspace}"; try {{ lake exe cache get }} '
+                "finally { Pop-Location }",
+            ),
+            (
+                "Build the workspace",
+                f'Push-Location "{workspace}"; try {{ lake build }} finally {{ Pop-Location }}',
+            ),
+        ]
     return [
         (
             "Install the Lean version manager (elan)",
@@ -156,7 +221,7 @@ def bootstrap_commands(config: Config) -> list[tuple[str, str]]:
         ("Create the parent directory", f'mkdir -p "{parent}"'),
         (
             "Create a Lake project preconfigured for Mathlib",
-            f'cd "{parent}" && lake +leanprover-community/mathlib4:lts new {name} math',
+            f'cd "{parent}" && lake +leanprover-community/mathlib4:{release} new "{name}" math',
         ),
         (
             "Download prebuilt Mathlib (~5 GB; building from source takes hours)",

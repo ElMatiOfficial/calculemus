@@ -37,3 +37,11 @@ def test_initial_prompt_includes_statement_and_informal(problem):
     assert problem.statement in prompt
     assert problem.informal in prompt
     assert "only the proof body" in prompt
+
+
+def test_later_candidates_receive_a_diversification_instruction(problem):
+    first = initial_prompt(problem, candidate=1)
+    second = initial_prompt(problem, candidate=2)
+    assert "independent candidate" not in first
+    assert "independent candidate 2" in second
+    assert "different proof strategy" in second

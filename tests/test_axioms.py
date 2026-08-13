@@ -52,3 +52,24 @@ def test_the_right_declaration_is_selected_among_several():
     )
     report = parse_axiom_report(text, declaration="target")
     assert report.axioms == ("propext", "Classical.choice")
+
+
+def test_the_last_matching_report_wins():
+    text = "'target' depends on axioms: [untrusted]\n'target' does not depend on any axioms"
+    report = parse_axiom_report(text, declaration="target")
+    assert report.found
+    assert report.axioms == ()
+
+
+def test_mixed_report_forms_keep_compiler_output_order():
+    text = "'earlier' depends on axioms: [untrusted]\n'later' does not depend on any axioms"
+    report = parse_axiom_report(text)
+    assert report.declaration == "later"
+    assert report.axioms == ()
+
+
+def test_declaration_name_may_end_in_an_apostrophe():
+    report = parse_axiom_report("'Namespace.map_id'' does not depend on any axioms")
+    assert report.found
+    assert report.declaration == "Namespace.map_id'"
+    assert report.axioms == ()

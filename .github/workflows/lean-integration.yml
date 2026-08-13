@@ -1,0 +1,45 @@
+name: Lean integration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CALCULEMUS_WORKSPACE: ${{ github.workspace }}/lean-smoke
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install calculemus
+        run: pip install -e ".[dev]"
+
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: lean-smoke
+          auto-config: false
+          build: false
+          test: false
+
+      - name: Resolve Mathlib and download its compiled cache
+        working-directory: lean-smoke
+        run: |
+          lake update
+          lake exe cache get
+
+      - name: Require a ready, reproducibly identified verifier
+        run: calculemus doctor
+
+      - name: Run the real Lean certification checks
+        env:
+          CALCULEMUS_REQUIRE_LEAN_INTEGRATION: "1"
+        run: pytest -q -m lean

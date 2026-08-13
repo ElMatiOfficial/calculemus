@@ -75,8 +75,7 @@ class AnthropicProvider:
             details = getattr(response, "stop_details", None)
             category = getattr(details, "category", None) if details else None
             raise ProviderError(
-                "the model declined this request"
-                + (f" (category: {category})" if category else "")
+                "the model declined this request" + (f" (category: {category})" if category else "")
             )
 
         return "".join(

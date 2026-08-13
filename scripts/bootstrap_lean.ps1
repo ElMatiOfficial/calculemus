@@ -23,6 +23,11 @@ if (-not $Workspace) {
 }
 $parent = Split-Path $Workspace -Parent
 $name = Split-Path $Workspace -Leaf
+$MathlibRelease = if ($env:CALCULEMUS_MATHLIB_RELEASE) {
+    $env:CALCULEMUS_MATHLIB_RELEASE
+} else {
+    "v4.32.1"
+}
 
 Write-Host "Workspace: $Workspace"
 
@@ -46,13 +51,9 @@ if (Test-Path $Workspace) {
     New-Item -ItemType Directory -Force $parent | Out-Null
     Push-Location $parent
     try {
-        # The `math` template wires up Mathlib and pins a matching toolchain.
-        & lake "+leanprover-community/mathlib4:lts" new $name math
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "==> LTS channel unavailable, using the default toolchain"
-            & lake new $name math
-            if ($LASTEXITCODE -ne 0) { throw "lake new failed" }
-        }
+        # The release tag pins Mathlib and its matching Lean toolchain together.
+        & lake "+leanprover-community/mathlib4:$MathlibRelease" new $name math
+        if ($LASTEXITCODE -ne 0) { throw "lake new failed" }
     } finally {
         Pop-Location
     }

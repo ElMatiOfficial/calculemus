@@ -11,7 +11,7 @@ from calculemus.problem import Problem
 from .conftest import fake_process
 
 CLEAN_AXIOMS = (
-    "scratch/add_zero_1.lean:5:0: information: "
+    "scratch/add_zero_1.lean:6:0: information: "
     "'add_zero_eq' depends on axioms: [propext, Classical.choice, Quot.sound]"
 )
 
@@ -82,7 +82,7 @@ def test_missing_axiom_report_blocks_certification(config, problem):
 
 def test_non_standard_axioms_block_certification(config, problem):
     stdout = (
-        "scratch/x.lean:5:0: information: "
+        "scratch/x.lean:6:0: information: "
         "'add_zero_eq' depends on axioms: [propext, myConvenientAxiom]"
     )
     certificate = audit(config, problem, "by simp", stdout=stdout)
@@ -98,22 +98,63 @@ def test_native_decide_blocks_certification_by_default(config, problem):
 
 def test_native_decide_can_be_certified_when_explicitly_allowed(config, problem):
     permissive = config.with_(allow_native_decide=True)
-    certificate = audit(permissive, problem, "by native_decide", stdout=CLEAN_AXIOMS)
+    stdout = (
+        "scratch/x.lean:6:0: information: "
+        "'add_zero_eq' depends on axioms: [propext, Lean.trustCompiler, "
+        "add_zero_eq._native.native_decide.ax_1]"
+    )
+    certificate = audit(permissive, problem, "by native_decide", stdout=stdout)
     assert certificate.verdict is Verdict.CERTIFIED
+
+
+def test_axiom_report_must_come_from_the_appended_check_line(config, problem):
+    stdout = (
+        "scratch/x.lean:1:0: information: "
+        "'add_zero_eq' does not depend on any axioms\n"
+        "scratch/x.lean:6:0: information: ordinary output"
+    )
+    certificate = audit(config, problem, "by simp", stdout=stdout)
+
+    assert certificate.verdict is Verdict.REJECTED
+    assert any("axiom report is missing" in reason for reason in certificate.reasons)
 
 
 def test_a_file_missing_the_fixed_statement_is_rejected(config, problem):
     """Guards `calculemus verify`, which audits files this process did not build."""
     forged = (
-        "import Mathlib\n\n"
-        "theorem add_zero_eq : True :=\n  trivial\n\n"
-        "#print axioms add_zero_eq\n"
+        "import Mathlib\n\ntheorem add_zero_eq : True :=\n  trivial\n\n#print axioms add_zero_eq\n"
     )
     runner = LeanRunner(config, subprocess_runner=fake_process(stdout=CLEAN_AXIOMS))
     result = runner.compile(forged)
     certificate = Auditor(config).audit(result, problem=problem)
     assert certificate.verdict is Verdict.REJECTED
-    assert any("not the one that was asked" in reason for reason in certificate.reasons)
+    assert any("theorem may have drifted" in reason for reason in certificate.reasons)
+
+
+def test_the_fixed_statement_in_a_comment_cannot_certify_a_different_theorem(config, problem):
+    forged = (
+        f"-- {problem.statement}\n"
+        "theorem add_zero_eq : True := by trivial\n\n"
+        "#print axioms _root_.add_zero_eq\n"
+    )
+    stdout = "scratch/x.lean:4:0: information: 'add_zero_eq' does not depend on any axioms"
+    result = LeanRunner(config, subprocess_runner=fake_process(stdout=stdout)).compile(forged)
+    certificate = Auditor(config).audit(result, problem=problem, proof="by trivial")
+
+    assert certificate.verdict is Verdict.REJECTED
+    assert any("theorem may have drifted" in reason for reason in certificate.reasons)
+
+
+def test_unstructured_compiler_failure_is_in_the_certificate(config, problem):
+    certificate = audit(
+        config,
+        problem,
+        "by simp",
+        stdout="uncaught exception: compiler panic",
+        exit_code=1,
+    )
+    assert certificate.verdict is Verdict.FAILED
+    assert "compiler panic" in certificate.reasons[0]
 
 
 def test_certificate_round_trips_through_json(config, problem):
@@ -125,6 +166,8 @@ def test_certificate_round_trips_through_json(config, problem):
     assert restored.axioms == original.axioms
     assert restored.source_sha256 == original.source_sha256
     assert restored.statement == original.statement
+    assert restored.allowed_axioms == tuple(sorted(config.allowed_axioms))
+    assert not restored.allow_native_decide
 
 
 def test_toolchain_is_recorded_so_the_result_is_reproducible(config, problem):

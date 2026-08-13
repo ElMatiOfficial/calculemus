@@ -20,6 +20,10 @@ class ToolchainError(CalculemusError):
     """`lake`/`lean` could not be found or could not be run."""
 
 
+class ConfigError(CalculemusError):
+    """A command-line option or environment setting is invalid."""
+
+
 class ProblemError(CalculemusError):
     """A problem definition is malformed.
 

@@ -19,7 +19,9 @@ from pathlib import Path
 from ..config import Config
 from ..errors import ToolchainError, WorkspaceError
 from .diagnostics import Diagnostic, Severity, parse_diagnostics
-from .workspace import Toolchain, workspace_status
+from .workspace import Toolchain, WorkspaceStatus, workspace_status
+
+VERIFIER_LEAN_ARGS = ("-Ddebug.skipKernelTC=false", "--trust=0")
 
 
 @dataclass(frozen=True)
@@ -44,7 +46,8 @@ def real_subprocess(cmd: Sequence[str], cwd: Path, timeout: float) -> ProcessRes
         completed = subprocess.run(
             list(cmd),
             cwd=str(cwd),
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -56,17 +59,17 @@ def real_subprocess(cmd: Sequence[str], cwd: Path, timeout: float) -> ProcessRes
         return ProcessResult(
             exit_code=-1,
             stdout=_as_text(exc.stdout),
-            stderr=_as_text(exc.stderr),
             timed_out=True,
         )
     except FileNotFoundError as exc:  # pragma: no cover - environment dependent
         raise ToolchainError(
             f"could not execute {cmd[0]!r}: {exc}. Is the Lean toolchain installed?"
         ) from exc
+    except OSError as exc:  # pragma: no cover - environment dependent
+        raise ToolchainError(f"could not run Lean through {cmd[0]!r}: {exc}") from exc
     return ProcessResult(
         exit_code=completed.returncode,
         stdout=completed.stdout or "",
-        stderr=completed.stderr or "",
     )
 
 
@@ -98,6 +101,7 @@ class CompileResult:
     timed_out: bool = False
     path: str = ""
     toolchain: Toolchain = field(default_factory=Toolchain)
+    verifier_options: tuple[str, ...] = ()
 
     @property
     def errors(self) -> tuple[Diagnostic, ...]:
@@ -119,8 +123,7 @@ class CompileResult:
         """Source with line numbers, so error positions mean something."""
         width = len(str(max(1, self.source.count("\n") + 1)))
         return "\n".join(
-            f"{i:>{width}} | {line}"
-            for i, line in enumerate(self.source.splitlines(), start=1)
+            f"{i:>{width}} | {line}" for i, line in enumerate(self.source.splitlines(), start=1)
         )
 
     def feedback(self, *, max_items: int = 8) -> str:
@@ -132,7 +135,12 @@ class CompileResult:
             )
         items = self.errors or self.warnings
         if not items:
-            return "The compiler reported no diagnostics."
+            raw = (self.stdout + "\n" + self.stderr).strip()
+            if raw:
+                if len(raw) > 1200:
+                    raw = raw[:1200].rstrip() + "\n..."
+                return f"Lean exited {self.exit_code} without structured diagnostics:\n{raw}"
+            return f"Lean exited {self.exit_code} without diagnostics."
         lines = [d.format() for d in items[:max_items]]
         if len(items) > max_items:
             lines.append(f"... and {len(items) - max_items} more")
@@ -157,7 +165,7 @@ class LeanRunner:
     def toolchain(self) -> Toolchain:
         return workspace_status(self.config).toolchain
 
-    def require_ready(self) -> None:
+    def require_ready(self) -> WorkspaceStatus:
         status = workspace_status(self.config)
         if not status.ready:
             raise WorkspaceError(
@@ -165,28 +173,48 @@ class LeanRunner:
                 + "\n  - ".join(status.problems())
                 + "\n\nRun `calculemus bootstrap` to see the setup commands."
             )
+        return status
 
     def compile(self, source: str, *, stem: str = "", keep: bool = False) -> CompileResult:
         """Write `source` into the workspace and compile it.
 
-        The file must live inside the workspace so that `lake env` resolves
-        `import Mathlib` exactly as it would for any other file in the project.
+        The file must live inside the workspace so that `lake lean` resolves
+        `import Mathlib` and applies the root package's Lean options exactly as
+        it would for any other file in the project.
         """
-        self.require_ready()
+        status = self.require_ready()
         scratch = self.config.scratch_dir
-        scratch.mkdir(parents=True, exist_ok=True)
-
-        safe_stem = "".join(c for c in stem if c.isalnum() or c in "_") or "Candidate"
+        safe_stem = "".join(c for c in stem if c.isalnum() or c in "_")[:64] or "Candidate"
         path = scratch / f"{safe_stem}_{uuid.uuid4().hex[:8]}.lean"
-        path.write_text(source, encoding="utf-8")
+        try:
+            scratch.mkdir(parents=True, exist_ok=True)
+            path.write_text(source, encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise WorkspaceError(f"could not write Lean scratch file {path}: {exc}") from exc
 
-        cmd = [self.config.lake, "env", "lean", str(path)]
+        # Lake places these CLI arguments after the root package's options, so
+        # the final overrides make the trust boundary independent of unsafe
+        # `leanOptions` or `moreLeanArgs` in the workspace configuration.
+        cmd = [self.config.lake, "lean", str(path), "--", *VERIFIER_LEAN_ARGS]
         started = time.monotonic()
+        run_failed = False
         try:
             proc = self._run(cmd, self.config.workspace, self.config.lean_timeout_s)
+        except BaseException:
+            run_failed = True
+            raise
         finally:
             if not keep:
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    # Never hide a compiler/provider exception behind a less
+                    # important cleanup failure. If compilation itself worked,
+                    # report the leftover scratch file deliberately.
+                    if not run_failed:
+                        raise WorkspaceError(
+                            f"could not remove Lean scratch file {path}: {exc}"
+                        ) from exc
         duration = time.monotonic() - started
 
         diagnostics = tuple(parse_diagnostics(proc.stdout + "\n" + proc.stderr))
@@ -203,5 +231,6 @@ class LeanRunner:
             duration_s=duration,
             timed_out=proc.timed_out,
             path=str(path),
-            toolchain=self.toolchain(),
+            toolchain=status.toolchain,
+            verifier_options=VERIFIER_LEAN_ARGS,
         )

@@ -31,9 +31,21 @@ class ReplayProvider:
         """Load responses from a JSON list of strings, or a plain text file
         whose responses are separated by a line containing only `---`."""
         path = Path(path)
-        text = path.read_text(encoding="utf-8")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            raise ProviderError(f"could not read replay file {path}: {exc}") from exc
         if text.lstrip().startswith("["):
-            responses = json.loads(text)
+            try:
+                responses = json.loads(text)
+            except json.JSONDecodeError as exc:
+                raise ProviderError(
+                    f"{path}:{exc.lineno}:{exc.colno}: invalid JSON: {exc.msg}"
+                ) from exc
+            if not isinstance(responses, list) or not all(
+                isinstance(response, str) for response in responses
+            ):
+                raise ProviderError(f"{path}: replay JSON must be a list of strings")
         else:
             responses = [chunk.strip("\n") for chunk in text.split("\n---\n")]
         return cls(responses)

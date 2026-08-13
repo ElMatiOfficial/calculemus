@@ -1,4 +1,4 @@
-"""Parsing `lake env lean` output into structured diagnostics.
+"""Parsing `lake lean` output into structured diagnostics.
 
 Lean writes messages as::
 

@@ -4,6 +4,13 @@
 and no claim is attached to them: each has a short proof available from
 Mathlib, and they exist so the pipeline has something to run end to end.
 
+`replays/add_zero.txt` is a deterministic response for the first problem. After
+bootstrapping Lean, run it with:
+
+```console
+calculemus prove bench/problems/starter.json --id add_zero --replay bench/replays/add_zero.txt
+```
+
 Every problem has two halves that do different jobs:
 
 - `statement` — the formal goal. Fixed by a human before the model runs, and

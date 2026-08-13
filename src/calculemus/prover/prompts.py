@@ -63,12 +63,17 @@ def extract_proof(text: str) -> str:
     return body.strip("\n").rstrip()
 
 
-def initial_prompt(problem: Problem) -> str:
+def initial_prompt(problem: Problem, *, candidate: int = 1) -> str:
     parts = [f"Prove the following Lean 4 theorem.\n\n```lean\n{problem.statement}\n```"]
     if problem.informal:
         parts.append(f"Informally, this says: {problem.informal}")
     if problem.preamble.strip() and problem.preamble.strip() != "import Mathlib":
         parts.append(f"The file's preamble is:\n\n```lean\n{problem.preamble.strip()}\n```")
+    if candidate > 1:
+        parts.append(
+            f"This is independent candidate {candidate}. Try a materially different proof "
+            "strategy from the most obvious first approach."
+        )
     parts.append("Reply with only the proof body — the text that follows `:=`.")
     return "\n\n".join(parts)
 

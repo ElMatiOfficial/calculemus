@@ -14,8 +14,12 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from .._version import CERTIFICATE_SCHEMA_VERSION
+from ..audit.axioms import COMPILER_TRUST_AXIOMS
 from ..audit.certificate import Certificate, Verdict
+from ..audit.rules import check_source
 from ..errors import LedgerError
+from ..lean.runner import VERIFIER_LEAN_ARGS
 
 
 @dataclass(frozen=True)
@@ -41,25 +45,33 @@ class Ledger:
         self.path = Path(path)
 
     def append(self, certificate: Certificate) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(certificate.to_dict(), ensure_ascii=False, sort_keys=True)
         if "\n" in line:  # pragma: no cover - json.dumps never emits raw newlines
             raise LedgerError("refusing to write a record containing a newline")
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as handle:
+                handle.write(line + "\n")
+        except OSError as exc:
+            raise LedgerError(f"could not append to ledger {self.path}: {exc}") from exc
 
     def records(self) -> Iterator[Certificate]:
         if not self.path.is_file():
             return
-        with self.path.open("r", encoding="utf-8") as handle:
-            for lineno, line in enumerate(handle, start=1):
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    yield Certificate.from_dict(json.loads(line))
-                except (json.JSONDecodeError, KeyError, ValueError) as exc:
-                    raise LedgerError(f"{self.path}:{lineno}: corrupt record: {exc}") from exc
+        try:
+            with self.path.open("r", encoding="utf-8") as handle:
+                for lineno, line in enumerate(handle, start=1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        yield Certificate.from_dict(json.loads(line))
+                    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                        raise LedgerError(f"{self.path}:{lineno}: corrupt record: {exc}") from exc
+        except LedgerError:
+            raise
+        except (OSError, UnicodeError) as exc:
+            raise LedgerError(f"could not read ledger {self.path}: {exc}") from exc
 
     def find(self, problem_id: str) -> list[Certificate]:
         return [c for c in self.records() if c.problem_id == problem_id]
@@ -113,7 +125,53 @@ class Ledger:
                     )
             if certificate.certified and not certificate.axiom_report_found:
                 problems.append(
-                    f"record {index} ({certificate.problem_id}): "
-                    "certified without an axiom report"
+                    f"record {index} ({certificate.problem_id}): certified without an axiom report"
                 )
+            if certificate.certified:
+                prefix = f"record {index} ({certificate.problem_id})"
+                if certificate.schema_version < CERTIFICATE_SCHEMA_VERSION:
+                    problems.append(f"{prefix}: certified record does not state its axiom policy")
+                if not certificate.compiled:
+                    problems.append(f"{prefix}: certified without a successful compile")
+                if certificate.timed_out:
+                    problems.append(f"{prefix}: certified after a compiler timeout")
+                if certificate.reasons:
+                    problems.append(f"{prefix}: certified despite rejection reasons")
+                if any(violation.is_fatal for violation in certificate.violations):
+                    problems.append(f"{prefix}: certified despite fatal recorded violations")
+                if "sorryAx" in certificate.axioms:
+                    problems.append(f"{prefix}: certified with the incomplete axiom sorryAx")
+                allowed_axioms = set(certificate.allowed_axioms)
+                if certificate.allow_native_decide:
+                    allowed_axioms.update(COMPILER_TRUST_AXIOMS)
+                unexpected_axioms = [
+                    axiom
+                    for axiom in certificate.axioms
+                    if axiom not in allowed_axioms
+                    and not (
+                        certificate.allow_native_decide and "._native.native_decide.ax_" in axiom
+                    )
+                ]
+                if unexpected_axioms:
+                    problems.append(
+                        f"{prefix}: certified outside its recorded axiom policy: "
+                        + ", ".join(unexpected_axioms)
+                    )
+                if certificate.toolchain.get("verifier_args") != list(VERIFIER_LEAN_ARGS):
+                    problems.append(
+                        f"{prefix}: certified without the required kernel-checking verifier options"
+                    )
+                fatal_source_violations = [
+                    violation
+                    for violation in check_source(
+                        certificate.source,
+                        allow_native_decide=certificate.allow_native_decide,
+                    )
+                    if violation.is_fatal
+                ]
+                if fatal_source_violations:
+                    problems.append(
+                        f"{prefix}: certified source has fatal audit violation(s): "
+                        + ", ".join(v.rule_id for v in fatal_source_violations)
+                    )
         return problems

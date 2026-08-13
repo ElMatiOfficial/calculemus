@@ -9,4 +9,4 @@ __version__ = "0.1.0"
 #: Bumped whenever the certificate record shape changes in a way that older
 #: readers cannot interpret. Ledgers are append-only and long-lived, so records
 #: written today must stay readable.
-CERTIFICATE_SCHEMA_VERSION = 1
+CERTIFICATE_SCHEMA_VERSION = 2

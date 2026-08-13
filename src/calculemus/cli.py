@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
+import math
 import sys
 from pathlib import Path
 
@@ -23,16 +23,64 @@ from .errors import CalculemusError
 from .lean.runner import LeanRunner
 from .lean.workspace import bootstrap_commands, workspace_status
 from .ledger import Ledger
-from .problem import Problem, load_problem_dir, load_problems
+from .problem import Problem, declaration_names, load_problem_dir, load_problems
 from .prover import Prover
 from .providers.base import get_provider
 from .providers.replay import ReplayProvider
 
-_DECL_RE = re.compile(
-    r"^[ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|nonrec|noncomputable)\s+)*"
-    r"(?:theorem|lemma)\s+(?P<name>[^\s:(){}\[\]]+)",
-    re.MULTILINE,
-)
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def _positive_float(value: str) -> float:
+    try:
+        parsed = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a number") from exc
+    if not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError("must be greater than zero")
+    return parsed
+
+
+def _prepare_verification_source(
+    source: str,
+    *,
+    axiom_check: bool = True,
+    declaration: str = "",
+) -> tuple[str, str]:
+    """Select one declaration and append our own dependency check.
+
+    Existing ``#print axioms`` commands are deliberately ignored. They may
+    target a different theorem, and comments containing that text are not
+    evidence that any check ran.
+    """
+    names = declaration_names(source)
+    if not names:
+        raise CalculemusError("the file contains no named theorem or lemma to verify")
+
+    declaration = declaration.removeprefix("_root_.")
+    if declaration:
+        if declaration not in names:
+            raise CalculemusError(
+                f"no theorem or lemma named {declaration!r}; found: {', '.join(names)}"
+            )
+    elif len(names) > 1:
+        raise CalculemusError(
+            "the file contains multiple theorems/lemmas; select one with "
+            f"--declaration (found: {', '.join(names)})"
+        )
+    else:
+        declaration = names[0]
+    if axiom_check:
+        source = source.rstrip("\n") + f"\n\n#print axioms _root_.{declaration}\n"
+    return source, declaration
 
 
 def _config_from_args(args: argparse.Namespace) -> Config:
@@ -93,7 +141,11 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
     for description, command in bootstrap_commands(config):
         print(f"# {description}")
         print(f"{command}\n")
-    print("On Windows, run them in Git Bash, or use scripts/bootstrap_lean.ps1.")
+    if sys.platform == "win32":
+        print(
+            "These commands are PowerShell-native; the included script performs "
+            "the remaining setup after elan is installed."
+        )
     print(f"\nThe workspace is deliberately outside your repo: {config.workspace}")
     return 0
 
@@ -110,11 +162,21 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(f"no such file: {path}", file=sys.stderr)
         return 2
 
-    source = path.read_text(encoding="utf-8")
-    if "#print axioms" not in source and not args.no_axiom_check:
-        names = _DECL_RE.findall(source)
-        if names:
-            source = source.rstrip("\n") + "\n\n#print axioms " + names[-1] + "\n"
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        print(f"could not read {path}: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        source, declaration = _prepare_verification_source(
+            source,
+            axiom_check=not args.no_axiom_check,
+            declaration=args.declaration or "",
+        )
+    except CalculemusError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
 
     runner = LeanRunner(config)
     try:
@@ -123,10 +185,18 @@ def cmd_verify(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    certificate = Auditor(config).audit(result)
-    print(certificate.report())
+    certificate = Auditor(config).audit(
+        result,
+        declaration=declaration,
+        check_axioms=not args.no_axiom_check,
+    )
     if args.json:
-        print(json.dumps(certificate.to_dict(), indent=2))
+        payload = certificate.to_dict()
+        payload["file"] = str(path)
+        payload["declaration"] = declaration
+        print(json.dumps(payload, indent=2))
+    else:
+        print(certificate.report(subject=f"{path} :: {declaration}"))
     return 0 if certificate.certified else 1
 
 
@@ -168,9 +238,12 @@ def cmd_prove(args: argparse.Namespace) -> int:
 
     certified = 0
     for problem in problems:
-        print(f"--- {problem.id}")
+        print(f"--- {problem.id}", flush=True)
         try:
-            run = prover.prove(problem)
+            run = prover.prove(
+                problem,
+                on_attempt=None if args.quiet else _print_attempt,
+            )
         except CalculemusError as exc:
             print(f"  {exc}", file=sys.stderr)
             return 2
@@ -181,6 +254,15 @@ def cmd_prove(args: argparse.Namespace) -> int:
 
     print(f"\n{certified}/{len(problems)} certified")
     return 0 if certified == len(problems) else 1
+
+
+def _print_attempt(attempt) -> None:
+    duration = attempt.certificate.duration_s
+    print(
+        f"  candidate {attempt.candidate}, attempt {attempt.index}: "
+        f"{attempt.certificate.verdict.marker} ({duration:.1f}s)",
+        flush=True,
+    )
 
 
 def cmd_ledger(args: argparse.Namespace) -> int:
@@ -232,26 +314,63 @@ def build_parser() -> argparse.ArgumentParser:
 
     verify = sub.add_parser("verify", help="compile and audit an existing Lean file")
     verify.add_argument("file")
-    verify.add_argument("--timeout", type=float, help="seconds before the compile is killed")
-    verify.add_argument("--json", action="store_true", help="also print the certificate as JSON")
+    verify.add_argument(
+        "--declaration",
+        help="qualified theorem/lemma name (required if the file contains more than one)",
+    )
+    verify.add_argument(
+        "--timeout",
+        type=_positive_float,
+        help="seconds before the compile is killed",
+    )
+    verify.add_argument(
+        "--json",
+        action="store_true",
+        help="print only the certificate as JSON",
+    )
     verify.add_argument(
         "--no-axiom-check",
         action="store_true",
         help="do not append `#print axioms` (the audit will then reject)",
     )
-    verify.add_argument("--allow-native-decide", action="store_true")
+    verify.add_argument(
+        "--allow-native-decide",
+        action="store_true",
+        help="allow proofs that trust native compiled execution, not only Lean's kernel",
+    )
     verify.set_defaults(func=cmd_verify)
 
     prove = sub.add_parser("prove", help="run the draft-compile-repair loop over problems")
     prove.add_argument("problems", help="problem file or directory")
     prove.add_argument("--id", action="append", help="only this problem id (repeatable)")
-    prove.add_argument("--provider", help="anthropic | command | replay")
+    backend = prove.add_mutually_exclusive_group()
+    backend.add_argument("--provider", help="anthropic | command")
     prove.add_argument("--model", help="model id, e.g. claude-opus-5")
-    prove.add_argument("--replay", help="file of canned responses (offline, deterministic)")
-    prove.add_argument("--attempts", type=int, help="repair rounds per candidate")
-    prove.add_argument("--candidates", type=int, help="independent attempts per problem")
-    prove.add_argument("--timeout", type=float)
-    prove.add_argument("--allow-native-decide", action="store_true")
+    backend.add_argument(
+        "--replay",
+        help="file of canned responses (offline, deterministic)",
+    )
+    prove.add_argument(
+        "--attempts",
+        type=_positive_int,
+        help="repair rounds per candidate",
+    )
+    prove.add_argument(
+        "--candidates",
+        type=_positive_int,
+        help="independent attempts per problem",
+    )
+    prove.add_argument("--timeout", type=_positive_float)
+    prove.add_argument(
+        "--allow-native-decide",
+        action="store_true",
+        help="allow proofs that trust native compiled execution, not only Lean's kernel",
+    )
+    prove.add_argument(
+        "--quiet",
+        action="store_true",
+        help="hide per-attempt progress",
+    )
     prove.add_argument("--no-ledger", action="store_true", help="do not record certificates")
     prove.set_defaults(func=cmd_prove)
 

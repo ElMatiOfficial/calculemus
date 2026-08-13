@@ -10,7 +10,7 @@ from calculemus.providers.replay import ReplayProvider
 from .conftest import scripted_process
 
 AXIOMS_OK = (
-    "x.lean:5:0: information: "
+    "x.lean:6:0: information: "
     "'add_zero_eq' depends on axioms: [propext, Classical.choice, Quot.sound]"
 )
 
@@ -128,6 +128,26 @@ def test_multiple_candidates_are_tried_until_one_is_certified(config, problem):
     run = prover.prove(problem)
     assert run.certified
     assert run.candidates_used == 2
+    assert run.total_attempts == 2
+    assert run.certificate.attempts == 2
+    assert run.certificate.candidates == 2
+    assert run.certificate.duration_s == run.duration_s
+
+
+def test_failed_run_reports_all_candidates_and_attempts(config, problem):
+    failing = ProcessResult(exit_code=1, stdout="x.lean:4:2: error: nope")
+    provider, prover = build(
+        config.with_(max_attempts=1, candidates=3),
+        problem,
+        ["```lean\nby nope\n```"] * 3,
+        [failing] * 3,
+    )
+    run = prover.prove(problem)
+
+    assert not run.certified
+    assert run.candidates_used == 3
+    assert run.total_attempts == 3
+    assert "3 attempt(s) across 3 candidate(s)" in run.report()
 
 
 def test_attempts_are_reported_as_they_happen(config, problem):
@@ -141,6 +161,7 @@ def test_attempts_are_reported_as_they_happen(config, problem):
     prover.prove(problem, on_attempt=seen.append)
     assert len(seen) == 1
     assert seen[0].index == 1
+    assert seen[0].candidate == 1
 
 
 def test_the_certificate_records_which_model_produced_the_proof(config, problem):

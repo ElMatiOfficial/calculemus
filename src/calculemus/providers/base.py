@@ -40,7 +40,7 @@ def get_provider(name: str, model: str = "") -> Provider:
     Imports are deferred so that `calculemus verify` works on a machine with no
     model SDK installed at all.
     """
-    name = (name or "replay").lower()
+    name = (name or "").lower()
     if name == "anthropic":
         from .anthropic_provider import AnthropicProvider
 
@@ -50,11 +50,14 @@ def get_provider(name: str, model: str = "") -> Provider:
 
         return CommandProvider(model=model)
     if name == "replay":
-        from .replay import ReplayProvider
+        from ..errors import ProviderError
 
-        return ReplayProvider([])
+        raise ProviderError("the replay provider needs a response file; use `--replay PATH`")
     from ..errors import ProviderError
 
-    raise ProviderError(
-        f"unknown provider {name!r} (expected: anthropic, command, replay)"
-    )
+    if not name:
+        raise ProviderError(
+            "no model provider selected; pass `--provider anthropic`, set "
+            "CALCULEMUS_PROVIDER, or use `--replay PATH` for an offline run"
+        )
+    raise ProviderError(f"unknown provider {name!r} (expected: anthropic, command, replay)")
